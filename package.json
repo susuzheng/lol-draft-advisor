@@ -1,0 +1,83 @@
+{
+  "name": "lol-bot-advisor",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Real-time NA LoL 5-role adaptive draft advisor with LCU capture, live patch stats, and high-IQ LLM reranking.",
+  "main": "dist-electron/main/index.js",
+  "scripts": {
+    "update-data": "tsx scripts/update-patch-data.ts",
+    "build:electron": "tsc -p tsconfig.node.json",
+    "build:renderer": "vite build",
+    "build": "npm run build:electron && npm run build:renderer",
+    "dev": "node scripts/dev.mjs",
+    "start": "npm run build && node scripts/launch.mjs",
+    "test": "vitest run",
+    "pack:dir": "npm run build && electron-builder --win dir",
+    "dist": "npm run build && electron-builder --win"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/ws": "^8.5.13",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "electron": "^34.0.0",
+    "electron-builder": "^25.1.8",
+    "lucide-react": "^0.469.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7",
+    "vitest": "^2.1.8",
+    "wait-on": "^8.0.2"
+  },
+  "build": {
+    "appId": "com.local.lol-draft-advisor",
+    "productName": "LoL Draft Advisor",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "data/patch_latest.json",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "data/patch_latest.json",
+        "to": "data/patch_latest.json"
+      },
+      {
+        "from": "build/icon.ico",
+        "to": "icon.ico"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  },
+  "allowScripts": {
+    "electron@34.5.8": true,
+    "esbuild@0.28.2": true,
+    "esbuild@0.21.5": true,
+    "esbuild@0.25.12": true
+  }
+}
