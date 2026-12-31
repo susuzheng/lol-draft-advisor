@@ -513,21 +513,25 @@ if ($PrintStatus) {
   }
   $recentLog = @()
   if (Test-Path -LiteralPath $MainLogPath) {
-    $recentLog = @(Get-Content -LiteralPath $MainLogPath -Tail 8 -Encoding UTF8 -ErrorAction SilentlyContinue)
+    $recentLog = @(Get-Content -LiteralPath $MainLogPath -Tail 8 -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "$_" })
   }
 
   $statusObj = [ordered]@{
-    installed            = $installed
-    installPath          = $ExePath
-    installedVersion     = $installedVer
-    latestReleaseVersion = $latestVer
-    hasUpdate            = $hasUpdate
-    running              = $running
-    detectedClis         = $clis
-    settingsPath         = $SettingsPath
+    installed            = [bool]$installed
+    installPath          = [string]$ExePath
+    installedVersion     = [string]$installedVer
+    latestReleaseVersion = [string]$latestVer
+    hasUpdate            = [bool]$hasUpdate
+    running              = [bool]$running
+    detectedClis         = [ordered]@{
+      codex  = [string]$clis.codex
+      claude = [string]$clis.claude
+      agy    = [string]$clis.agy
+    }
+    settingsPath         = [string]$SettingsPath
     settings             = (Load-SettingsHashtable)
-    habitsCount          = $habitsCount
-    recentLogLines       = $recentLog
+    habitsCount          = [int]$habitsCount
+    recentLogLines       = [string[]]$recentLog
   }
-  Write-Output ($statusObj | ConvertTo-Json -Depth 10)
+  Write-Output ($statusObj | ConvertTo-Json -Depth 6)
 }
