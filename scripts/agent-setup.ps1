@@ -41,6 +41,9 @@
   [string]$ExcludeChampions = '',
   [string]$ClearExcludedChampions = '',
   [string]$ClearHabits = '',
+  [string]$TeachNote = '',
+  [string]$PlaybookText = '',
+  [string]$ClearPlaybook = '',
   [string]$SettingsJson = '',
 
   [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\LoLDraftAdvisor'),
@@ -53,6 +56,7 @@ $ErrorActionPreference = 'Stop'
 $AppDataDir = Join-Path $env:APPDATA 'lol-bot-advisor'
 $SettingsPath = Join-Path $AppDataDir 'settings.json'
 $MemoryPath = Join-Path $AppDataDir 'coach_memory.json'
+$PlaybookPath = Join-Path $AppDataDir 'user_playbook.md'
 $MainLogPath = Join-Path $AppDataDir 'main.log'
 $ExePath = Join-Path $InstallDir 'LoL Draft Advisor.exe'
 $ShortcutPath = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\LoL Draft Advisor.lnk'
@@ -469,13 +473,49 @@ if ($SettingsJson) {
 }
 
 if ($settingsChanged) {
-  $jsonOut = $settings | ConvertTo-Json -Depth 10
+  $jsonOut = $settings | ConvertTo-Json -Depth 6
   Write-Utf8NoBom -Path $SettingsPath -Text $jsonOut
 }
 
 $clearHabitsVal = Parse-OptionalBool -Raw $ClearHabits -FlagName 'ClearHabits'
 if ($clearHabitsVal -eq $true) {
   Write-Utf8NoBom -Path $MemoryPath -Text '{"habits":[]}'
+}
+
+$clearPlaybookVal = Parse-OptionalBool -Raw $ClearPlaybook -FlagName 'ClearPlaybook'
+if ($clearPlaybookVal -eq $true) {
+  Write-Utf8NoBom -Path $PlaybookPath -Text ''
+}
+if ($PlaybookText) {
+  $normalizedPb = ($PlaybookText -replace "`r`n", "`n" -replace "`r", "`n").TrimStart([char]0xFEFF).Trim()
+  if ($normalizedPb) {
+    $normalizedPb = "$normalizedPb`n"
+  }
+  Write-Utf8NoBom -Path $PlaybookPath -Text $normalizedPb
+}
+if ($TeachNote) {
+  $cleanNote = ($TeachNote -replace "`r`n|`r|`n", ' ').TrimStart([char]0xFEFF).Trim()
+  if ($cleanNote) {
+    $bullet = if ($cleanNote -match '^[-*]\s+') { $cleanNote } else { "- $cleanNote" }
+    $existingLines = @()
+    if (Test-Path -LiteralPath $PlaybookPath) {
+      $existingRaw = [System.IO.File]::ReadAllText($PlaybookPath, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
+      $existingLines = @(($existingRaw -split "`r?`n") | ForEach-Object { "$_".TrimEnd() } | Where-Object { $_.Trim().Length -gt 0 })
+    }
+    $normTarget = ($bullet -replace '^[-*]\s+', '').Trim().ToLowerInvariant()
+    $alreadyHas = $false
+    foreach ($line in $existingLines) {
+      $normLine = ($line -replace '^[-*]\s+', '').Trim().ToLowerInvariant()
+      if ($normLine -eq $normTarget) {
+        $alreadyHas = $true
+        break
+      }
+    }
+    if (-not $alreadyHas) {
+      $updatedLines = @($existingLines) + @($bullet)
+      Write-Utf8NoBom -Path $PlaybookPath -Text (($updatedLines -join "`n") + "`n")
+    }
+  }
 }
 
 if ($Launch -or $ShowWindow) {
@@ -516,6 +556,13 @@ if ($PrintStatus) {
     $recentLog = @(Get-Content -LiteralPath $MainLogPath -Tail 8 -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "$_" })
   }
 
+  $playbookContent = ''
+  if (Test-Path -LiteralPath $PlaybookPath) {
+    try {
+      $playbookContent = [string]([System.IO.File]::ReadAllText($PlaybookPath, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF).Trim())
+    } catch {}
+  }
+
   $statusObj = [ordered]@{
     installed            = [bool]$installed
     installPath          = [string]$ExePath
@@ -530,6 +577,8 @@ if ($PrintStatus) {
     }
     settingsPath         = [string]$SettingsPath
     settings             = (Load-SettingsHashtable)
+    playbookPath         = [string]$PlaybookPath
+    playbookText         = [string]$playbookContent
     habitsCount          = [int]$habitsCount
     recentLogLines       = [string[]]$recentLog
   }

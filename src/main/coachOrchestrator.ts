@@ -122,6 +122,7 @@ export interface CoachOrchestratorDeps {
   memoryStore: ICoachMemoryStore;
   getLcuCredentials: () => LcuCredentialsRef | null;
   getLiveEventLog?: () => MatchEventLogSummary | null;
+  getUserPlaybook?: () => string;
   onStateChange: (state: CoachStatusState) => void;
   onEmitTts: (payload: TtsAudioPayload) => void;
   onEmitPill: (event: PillDisplayEvent) => void;
@@ -1020,7 +1021,7 @@ export class CoachOrchestrator {
     try {
       const settings = this.deps.getSettings();
       const route = selectCoachLaneRoute('gameplan', settings);
-      const prompt = buildGamePlanPrompt(comp, lastHabit);
+      const prompt = buildGamePlanPrompt(comp, lastHabit, this.deps.getUserPlaybook?.());
       const { text, model } = await this.runLlm({
         laneKey: 'gameplan',
         laneKind: 'gameplan',
@@ -1175,7 +1176,12 @@ export class CoachOrchestrator {
       // Detect Turn 1 or post-18-turn compaction roll via gateway/pool turn count
       const laneTurns = this.getLaneTurnCount(laneKey);
       const isFirstTurn = laneTurns === 0 || this.matchHeaderSeededLane !== laneKey;
-      const headerPrefix = buildMatchCoachHeaderPrompt(this.currentComp, this.state.gamePlan, snap);
+      const headerPrefix = buildMatchCoachHeaderPrompt(
+        this.currentComp,
+        this.state.gamePlan,
+        snap,
+        this.deps.getUserPlaybook?.(),
+      );
 
       const pendingLegendaries: EnemyLegendaryCompletion[] = Array.isArray(
         trigger.payload.newEnemyLegendaries,
@@ -1884,7 +1890,12 @@ export class CoachOrchestrator {
       });
 
       const route = selectCoachLaneRoute('postgame', settings);
-      const prompt = buildPostGameDebriefPrompt(bundle, this.state.gamePlan, this.coachLedger);
+      const prompt = buildPostGameDebriefPrompt(
+        bundle,
+        this.state.gamePlan,
+        this.coachLedger,
+        this.deps.getUserPlaybook?.(),
+      );
       const { text, model } = await this.runLlm({
         laneKey: 'postgame',
         laneKind: 'postgame',

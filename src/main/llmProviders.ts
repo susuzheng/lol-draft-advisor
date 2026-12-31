@@ -26,6 +26,7 @@ import { formatLaneStyleZh, formatSupportStyleZh, getChampTags } from '../shared
 import { agyStreamPool, AgyStreamPreResponseError, isStreamPoolSupported } from './agyStreamPool';
 import { checkClaudeAuthStatus, claudeCliManager, resolveClaudePath } from './claudeCliProvider';
 import { checkCodexAuthStatus, codexCliManager, resolveCodexPath } from './codexCliProvider';
+import { formatUserPlaybookBlock, loadUserPlaybook } from './userPlaybook';
 import type { CliAuthState } from '../shared/types';
 
 const SANDBOX_DIR = path.join(os.tmpdir(), 'lol-bot-advisor-llm-empty');
@@ -588,9 +589,10 @@ export function buildGroundedPrompt(
   draft: DraftState,
   quant: QuantAnalysisResult,
   patch: PatchSnapshot,
-  options?: { compact?: boolean },
+  options?: { compact?: boolean; userPlaybook?: string },
 ): string {
   const compact = options?.compact ?? true;
+  const playbookBlock = formatUserPlaybookBlock(options?.userPlaybook);
   const pickCountText = compact ? '最关键的 Top 3 个' : '3~5 个';
   const headlineHint = compact ? '<=22字' : '<=28字';
   const verdictLenHint = compact ? '<=26字' : '<=45字';
@@ -652,10 +654,13 @@ export function buildGroundedPrompt(
       `【己方阵容】\n${allyLines.length ? allyLines.join('\n') : '- 暂无'}`,
       `【阵容短板】${quant.compWarnings.length ? quant.compWarnings.join('；') : '阵容较为均衡'}${verdictLine ? `\n${verdictLine}` : ''}`,
       mayhemNote,
+      playbookBlock,
       `【合法候选池(严格只能从这些 id 中挑选并精排 ${pickCountText}，注意区分[当前]与[备选池])】\n${candidateLines.join('\n')}`,
       '【输出要求】1) 用简体中文输出；2) picks 中每个 championId 必须严格等于上方候选列表中的 id；3) 明确给出保留[当前]还是换[备选池]的理由；4) 严格按此 JSON Schema 输出：',
       schema,
-    ].join('\n\n');
+    ]
+      .filter(Boolean)
+      .join('\n\n');
   }
 
   if (mode === 'arena') {
@@ -697,10 +702,13 @@ export function buildGroundedPrompt(
       `【我方2v2】\n${myLine}\n${partnerLine}`,
       `【禁用】${banNames.length ? banNames.join(', ') : '无'}`,
       `【配合提示】${quant.compWarnings.length ? quant.compWarnings.join('；') : '双排结构良好'}`,
+      playbookBlock,
       `【Top ${top10.length} 合法候选英雄(严格只能从这些 id 中挑选并精排 ${pickCountText})】\n${candidateLines.join('\n')}`,
       '【输出要求】1) 用简体中文输出；2) picks 中每个 championId 必须严格等于上方候选列表中的 id；3) 重点分析吃鸡率、前四率、均名以及和搭档的协同互补；4) 严格按此 JSON Schema 输出：',
       schema,
-    ].join('\n\n');
+    ]
+      .filter(Boolean)
+      .join('\n\n');
   }
 
   const myRole = quant.myRole;
@@ -808,10 +816,13 @@ export function buildGroundedPrompt(
     `【禁用】${banNames.length ? banNames.join(', ') : '无'}`,
     `【阵容数值】己方AD:${s.allyAdCount} AP:${s.allyApCount} 保护:${s.allyPeelScore} | 敌方坦度:${s.enemyTankScore} 突进:${s.enemyDiveScore} 硬控:${s.enemyPickCcScore}${supMatchupLine ? ` | ${supMatchupLine}` : ''}`,
     `【量化警示】${quant.compWarnings.length ? quant.compWarnings.join('；') : '无明显短板'}`,
+    playbookBlock,
     `【Top ${top10.length} 合法候选英雄(严格只能从这些 id 中挑选并精排 ${pickCountText})】\n${candidateLines.join('\n')}`,
     '【输出要求】1) 用简体中文输出；2) picks 中每个 championId 必须严格等于上方候选列表中的 id，绝不可编造新英雄或已被Ban/选英雄；3) 如果我方是[预选]而非[已锁]，在结论中适当留有余地；4) 敌方标记(摇摆)时说明摇摆风险；5) 严格按此 JSON Schema 输出：',
     schema,
-  ].join('\n\n');
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }
 
 function tryExtractBalancedJsonObjects(text: string): string[] {
@@ -1368,7 +1379,10 @@ export async function runLlmRerank(
   }
 
   const route = routeOverride ?? selectAdaptiveRoute(draft, settings);
-  const prompt = buildGroundedPrompt(draft, quant, patch, { compact: route.compact });
+  const prompt = buildGroundedPrompt(draft, quant, patch, {
+    compact: route.compact,
+    userPlaybook: loadUserPlaybook(),
+  });
   const timeoutSec = routeOverride
     ? routeOverride.timeoutSec
     : Math.max(5, Math.min(120, route.timeoutSec || settings.llmTimeoutSec || 30));

@@ -20,6 +20,7 @@ import {
 } from '../shared/coachTypes';
 import { ROLE_LABELS_ZH } from '../shared/types';
 import { COMMON_ITEM_NAMES_ZH, type PostGameParticipantWithItemNames } from './postGameFetcher';
+import { formatUserPlaybookBlock } from './userPlaybook';
 
 const MECHANISM_GUARDRAIL =
   '【机制红线】严禁编造或引用过时/不存在机制（如：净化不解击飞/压制、水银不解铁男R、泰坦无Q闪、扎克无E闪、塞恩无Q闪、翠神1级即可共享Buff、梦魇关灯阻断慎R视野）。不确定交互时宁简勿编。';
@@ -188,7 +189,9 @@ function buildAuthoritativeNowBlock(
 export function buildGamePlanPrompt(
   comp: FinalizedCompContext,
   lastHabit: CoachHabitEntry | null,
+  userPlaybook?: string,
 ): string {
+  const playbookBlock = formatUserPlaybookBlock(userPlaybook);
   const roleLabel = comp.myRole ? ROLE_LABELS_ZH[comp.myRole] : '未定位置';
   const allyList = comp.allies
     .map((m) => `${m.isMe ? '[我]' : ''}${m.zhName}(${m.enName})${m.role ? `-${ROLE_LABELS_ZH[m.role]}` : ''}`)
@@ -224,6 +227,7 @@ export function buildGamePlanPrompt(
     `【敌方阵容】${enemyList || '待定'}`,
     comp.draftSummary ? `【BP阶段摘要】${comp.draftSummary}` : '',
     habitBlock,
+    playbookBlock,
     modeHint,
     `【输出 JSON Schema】严格按此格式返回唯一 JSON：\n${schema}`,
   ]
@@ -239,7 +243,9 @@ export function buildMatchCoachHeaderPrompt(
   comp: FinalizedCompContext | null,
   gamePlan: GamePlanResult | null,
   snap: LiveGameSnapshot,
+  userPlaybook?: string,
 ): string {
+  const playbookBlock = formatUserPlaybookBlock(userPlaybook);
   const allies = snap.allPlayers.filter((p) => p.team === snap.myTeam);
   const enemies = snap.allPlayers.filter((p) => p.team !== snap.myTeam);
 
@@ -273,6 +279,7 @@ export function buildMatchCoachHeaderPrompt(
     '【事实锚定铁律】每一轮都会给出最新的 [NOW] 块。仅以本轮 [NOW] 为当前唯一事实；历史轮次仅用于理解节奏演变，严禁沿用旧的金币、装备、等级或阵亡状态！',
     `【本局初始阵容(${formatModeLabelZh(snap.gameMode)})】\n我方:\n${fmtRoster(allies)}\n敌方:\n${fmtRoster(enemies)}`,
     planBlock,
+    playbookBlock,
     `【所有后续轮次统一 JSON 输出格式】\n${schema}\n注意：只有当本局当前节点存在明确决策价值或偏离 OP.GG 常规处理时才设 speak=true；若无新价值直接返回 {"speak":false,"tone":"info","voice":"","pill":""}（沉默优于废话）。`,
   ]
     .filter(Boolean)
@@ -414,7 +421,9 @@ export function buildPostGameDebriefPrompt(
   bundle: PostGameBundle,
   gamePlan: GamePlanResult | null,
   ledger: CoachLedgerEntry[],
+  userPlaybook?: string,
 ): string {
+  const playbookBlock = formatUserPlaybookBlock(userPlaybook);
   const resultZh = bundle.win ? '胜利' : '失败';
   const durationLabel = formatGameTimeMmSs(bundle.durationSec);
 
@@ -463,6 +472,7 @@ export function buildPostGameDebriefPrompt(
       bundle.gameMode,
     )} | 我方英雄: ${bundle.myChampionZh}`,
     planLine,
+    playbookBlock,
     participantLines.length > 0 ? `【10人结算数据】\n${participantLines.join('\n')}` : '',
     sampledFrames.length > 0 ? `【经济曲线】\n${sampledFrames.join(' | ')}` : '',
     majorEvents.length > 0 ? `【关键时间轴事件】\n${majorEvents.join('\n')}` : '',

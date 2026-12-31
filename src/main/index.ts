@@ -45,6 +45,7 @@ import { fetchAndBuildPatchSnapshot } from './patchUpdater';
 import { PillWindowController } from './pillWindow';
 import { loadSettings, updateSettings, watchSettingsFile } from './settingsStore';
 import { TtsService } from './ttsService';
+import { loadUserPlaybook, watchUserPlaybook } from './userPlaybook';
 import {
   dockWindowBesideLoL,
   dockWindowToSecondaryDisplay,
@@ -102,6 +103,7 @@ let shownForDebrief = false;
 let shownOnSecondary = false;
 let secondaryMoveSaveTimer: NodeJS.Timeout | null = null;
 let stopSettingsWatcher: (() => void) | null = null;
+let stopPlaybookWatcher: (() => void) | null = null;
 let activeDraftSeq = 0;
 let gameflowVisSeq = 0;
 let currentGameflowPhase = 'None';
@@ -556,6 +558,8 @@ function handleGameflowPhaseUpdate(info: LcuGameflowMatchInfo): void {
 function cleanupCoachResources(): void {
   stopSettingsWatcher?.();
   stopSettingsWatcher = null;
+  stopPlaybookWatcher?.();
+  stopPlaybookWatcher = null;
   cancelInFlightLlm(false);
   unregisterCoachHotkeys(false);
   liveClientWatcher?.stop();
@@ -1207,6 +1211,10 @@ if (!gotSingleInstanceLock) {
       applySettingsSideEffects(prev, next);
       sendToRenderer('settings-updated', next);
     });
+    stopPlaybookWatcher = watchUserPlaybook((nextPlaybook) => {
+      clearSessionLlmCache();
+      logMain('user-playbook-reloaded', { chars: nextPlaybook.length });
+    });
     setupTray();
     createMainWindow(settings, startInBackground);
 
@@ -1245,6 +1253,7 @@ if (!gotSingleInstanceLock) {
       memoryStore: coachMemoryStore,
       getLcuCredentials: () => lcuWatcher?.getCredentials() ?? null,
       getLiveEventLog: () => liveClientWatcher?.getEventLogSummary() ?? null,
+      getUserPlaybook: () => loadUserPlaybook(),
       onStateChange: (state: CoachStatusState) => {
         sendToRenderer(COACH_IPC_CHANNELS.STATE_UPDATED, state);
         syncCoachHotkeys();
