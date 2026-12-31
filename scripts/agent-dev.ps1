@@ -1,11 +1,14 @@
 param(
   [switch]$InitWorkspace,
   [switch]$SyncUpstream,
+  [switch]$ReviewOnly,
   [switch]$BuildAndDeploy,
+  [switch]$RollbackLast,
   [switch]$Rollback,
   [switch]$ExportPatch,
   [switch]$PrintDevStatus,
   [switch]$NoLaunch,
+  [switch]$SkipAiReview,
 
   [string]$WorkspaceDir = (Join-Path $env:USERPROFILE 'LoLDraftAdvisor-src'),
   [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\LoLDraftAdvisor'),
@@ -83,6 +86,24 @@ function Ensure-Tooling {
   }
 }
 
+function Ensure-LocalGitIdentity {
+  param([string]$WorkDir)
+  if (-not (Test-Path -LiteralPath (Join-Path $WorkDir '.git'))) { return }
+  Push-Location $WorkDir
+  try {
+    $name = [string]((& git config --get user.name 2>$null | Select-Object -First 1))
+    $email = [string]((& git config --get user.email 2>$null | Select-Object -First 1))
+    if ([string]::IsNullOrWhiteSpace($name)) {
+      & git config user.name 'Local Customizer' | Out-Null
+    }
+    if ([string]::IsNullOrWhiteSpace($email)) {
+      & git config user.email 'local-customizer@users.noreply.github.com' | Out-Null
+    }
+  } finally {
+    Pop-Location
+  }
+}
+
 function Stop-RunningAdvisor {
   $appProcs = @(Get-CimInstance Win32_Process -Filter "Name='LoL Draft Advisor.exe'" -ErrorAction SilentlyContinue)
   $appPids = @($appProcs | ForEach-Object { $_.ProcessId })
@@ -125,8 +146,80 @@ function Get-InstalledVersion {
   return ''
 }
 
+function Invoke-ReviewGates {
+  param([string]$WorkDir, [switch]$NoAi)
+  Push-Location $WorkDir
+  try {
+    Write-Host '[1/4] Running static safety & anti-bloat gate (review:check)...'
+    & npm run review:check -- --base HEAD --full
+    if ($LASTEXITCODE -ne 0) {
+      throw "Static code review gate BLOCKED this change (exit $LASTEXITCODE). Fix all block issues before continuing."
+    }
+
+    Write-Host '[2/4] Running TypeScript check (npx tsc --noEmit)...'
+    & npx tsc --noEmit
+    if ($LASTEXITCODE -ne 0) {
+      throw "TypeScript check failed (exit $LASTEXITCODE)."
+    }
+
+    Write-Host '[3/4] Running unit tests (npm test)...'
+    & npm test
+    if ($LASTEXITCODE -ne 0) {
+      throw "Unit tests failed (exit $LASTEXITCODE)."
+    }
+
+    if (-not $NoAi) {
+      Write-Host '[4/4] Running independent AI auto-review (review:ai)...'
+      & npm run review:ai -- --base HEAD
+      if ($LASTEXITCODE -ne 0) {
+        throw "AI auto-review did not approve this change (exit $LASTEXITCODE). Read the findings above and fix them (or move personal preferences to user_playbook.md)."
+      }
+    } else {
+      Write-Host '[4/4] AI auto-review skipped (rollback/official rebuild).'
+    }
+  } finally {
+    Pop-Location
+  }
+}
+
+function Save-LocalCheckpointCommit {
+  param([string]$WorkDir)
+  if (-not (Test-Path -LiteralPath (Join-Path $WorkDir '.git'))) { return }
+  Ensure-LocalGitIdentity -WorkDir $WorkDir
+  Push-Location $WorkDir
+  try {
+    $dirty = @(& git status --porcelain | ForEach-Object { "$_" } | Where-Object { $_.Trim().Length -gt 0 })
+    if ($dirty.Count -eq 0) { return }
+
+    $curBranch = [string]((& git rev-parse --abbrev-ref HEAD 2>$null | Select-Object -First 1))
+    if ($curBranch -eq 'main') {
+      Write-Host 'Switching to local customization branch "my-custom" for safe checkpointing...'
+      & git checkout -B my-custom | Out-Null
+      if ($LASTEXITCODE -ne 0) {
+        Write-Warning 'Could not switch to branch my-custom; skipping checkpoint commit.'
+        return
+      }
+    }
+
+    & git add -A | Out-Null
+    $stamp = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+    & git commit -m "local-checkpoint: $stamp" | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+      Write-Host "Saved local checkpoint commit: local-checkpoint: $stamp"
+    }
+  } finally {
+    Pop-Location
+  }
+}
+
 function Invoke-BuildAndDeploy {
-  param([string]$WorkDir, [string]$TargetDir, [switch]$SkipLaunch)
+  param(
+    [string]$WorkDir,
+    [string]$TargetDir,
+    [switch]$SkipLaunch,
+    [switch]$NoAi,
+    [switch]$SkipCheckpoint
+  )
 
   if (-not (Test-Path -LiteralPath (Join-Path $WorkDir 'package.json'))) {
     throw "package.json not found in $WorkDir. Run -InitWorkspace first."
@@ -139,16 +232,16 @@ function Invoke-BuildAndDeploy {
       & npm install
       if ($LASTEXITCODE -ne 0) { throw "npm install failed (exit $LASTEXITCODE)" }
     }
+  } finally {
+    Pop-Location
+  }
 
-    Write-Host 'Running unit tests (npm test)...'
-    & npm test
-    if ($LASTEXITCODE -ne 0) { throw "Unit tests failed (exit $LASTEXITCODE). Deploy aborted." }
+  # Strict 5-stage gate: 1 static review -> 2 tsc -> 3 tests -> 4 AI review -> 5 pack/deploy/checkpoint
+  Invoke-ReviewGates -WorkDir $WorkDir -NoAi:$NoAi
 
-    Write-Host 'Running TypeScript check (npx tsc --noEmit)...'
-    & npx tsc --noEmit
-    if ($LASTEXITCODE -ne 0) { throw "TypeScript check failed (exit $LASTEXITCODE). Deploy aborted." }
-
-    Write-Host 'Building unpacked app (npm run pack:dir)...'
+  Push-Location $WorkDir
+  try {
+    Write-Host '[5/5] Building unpacked app (npm run pack:dir)...'
     & npm run pack:dir
     if ($LASTEXITCODE -ne 0) { throw "pack:dir failed (exit $LASTEXITCODE). Deploy aborted." }
   } finally {
@@ -185,6 +278,10 @@ function Invoke-BuildAndDeploy {
   Ensure-StartMenuShortcut -TargetExe $deployedExe -WorkDir $TargetDir -IconPath $icoPath
   Write-Host "Deployed custom build -> $TargetDir"
 
+  if (-not $SkipCheckpoint) {
+    Save-LocalCheckpointCommit -WorkDir $WorkDir
+  }
+
   if (-not $SkipLaunch) {
     Start-Process -FilePath $deployedExe -ArgumentList '--background' | Out-Null
     Start-Sleep -Milliseconds 1200
@@ -206,6 +303,8 @@ if ($InitWorkspace) {
   } else {
     Write-Host "Workspace already initialized: $WorkspaceDir"
   }
+
+  Ensure-LocalGitIdentity -WorkDir $WorkspaceDir
 
   Push-Location $WorkspaceDir
   try {
@@ -231,7 +330,7 @@ if ($SyncUpstream) {
     & git fetch origin main
     if ($LASTEXITCODE -ne 0) { throw "git fetch failed (exit $LASTEXITCODE)" }
     if ($dirty.Count -gt 0) {
-      Write-Host 'Local uncommitted changes detected; leaving working tree untouched. Inspect/commit or stash before merging origin/main.'
+      Write-Host 'Local uncommitted changes detected; leaving working tree untouched. Review/commit or rollback before merging origin/main.'
     } else {
       & git merge --ff-only origin/main
       if ($LASTEXITCODE -ne 0) {
@@ -245,14 +344,64 @@ if ($SyncUpstream) {
   }
 }
 
+if ($ReviewOnly) {
+  Ensure-Tooling
+  if (-not (Test-Path -LiteralPath (Join-Path $WorkspaceDir 'package.json'))) {
+    throw "package.json not found in $WorkspaceDir. Run -InitWorkspace first."
+  }
+  Invoke-ReviewGates -WorkDir $WorkspaceDir -NoAi:$SkipAiReview
+  Write-Host 'All review gates passed.'
+}
+
+if ($RollbackLast) {
+  Ensure-Tooling
+  if (-not (Test-Path -LiteralPath (Join-Path $WorkspaceDir '.git'))) {
+    throw "Git workspace not found at $WorkspaceDir."
+  }
+  $needRebuild = $false
+  Push-Location $WorkspaceDir
+  try {
+    $dirty = @(& git status --porcelain | ForEach-Object { "$_" } | Where-Object { $_.Trim().Length -gt 0 })
+    if ($dirty.Count -gt 0) {
+      Write-Host 'Discarding uncommitted local changes...'
+      & git reset --hard HEAD
+      if ($LASTEXITCODE -ne 0) { throw "git reset --hard HEAD failed (exit $LASTEXITCODE)" }
+      & git clean -fd
+      if ($LASTEXITCODE -ne 0) { throw "git clean -fd failed (exit $LASTEXITCODE)" }
+      Write-Host 'Uncommitted changes discarded (reverted to last checkpoint).'
+    } else {
+      $headSha = [string]((& git rev-parse HEAD 2>$null | Select-Object -First 1))
+      $originSha = [string]((& git rev-parse --verify origin/main 2>$null | Select-Object -First 1))
+      $hasParent = $false
+      & git rev-parse --verify HEAD~1 2>$null | Out-Null
+      if ($LASTEXITCODE -eq 0) { $hasParent = $true }
+      if ($originSha -and $headSha -ne $originSha -and $hasParent) {
+        Write-Host 'Reverting last local checkpoint commit (HEAD~1)...'
+        & git reset --hard HEAD~1
+        if ($LASTEXITCODE -ne 0) { throw "git reset --hard HEAD~1 failed (exit $LASTEXITCODE)" }
+        $needRebuild = $true
+      } else {
+        Write-Host 'Already at official origin/main; nothing to roll back.'
+      }
+    }
+  } finally {
+    Pop-Location
+  }
+  if ($needRebuild) {
+    Invoke-BuildAndDeploy -WorkDir $WorkspaceDir -TargetDir $InstallDir -SkipLaunch:$NoLaunch -NoAi -SkipCheckpoint
+  }
+}
+
 if ($Rollback) {
   if (Test-Path -LiteralPath (Join-Path $WorkspaceDir '.git')) {
     Ensure-Tooling
     Push-Location $WorkspaceDir
     try {
-      Write-Host 'Fetching origin/main for rollback...'
+      Write-Host 'Fetching origin/main for full rollback...'
       & git fetch origin main
       if ($LASTEXITCODE -ne 0) { throw "git fetch failed (exit $LASTEXITCODE)" }
+      & git checkout -B main origin/main
+      if ($LASTEXITCODE -ne 0) { throw "git checkout -B main origin/main failed (exit $LASTEXITCODE)" }
       & git reset --hard origin/main
       if ($LASTEXITCODE -ne 0) { throw "git reset --hard origin/main failed (exit $LASTEXITCODE)" }
       & git clean -fd
@@ -260,7 +409,7 @@ if ($Rollback) {
     } finally {
       Pop-Location
     }
-    Invoke-BuildAndDeploy -WorkDir $WorkspaceDir -TargetDir $InstallDir -SkipLaunch:$NoLaunch
+    Invoke-BuildAndDeploy -WorkDir $WorkspaceDir -TargetDir $InstallDir -SkipLaunch:$NoLaunch -NoAi -SkipCheckpoint
   } else {
     Write-Host 'No local source workspace found; reinstalling latest official release...'
     $setupScript = Join-Path $PSScriptRoot 'agent-setup.ps1'
@@ -278,7 +427,7 @@ if ($Rollback) {
 
 if ($BuildAndDeploy) {
   Ensure-Tooling
-  Invoke-BuildAndDeploy -WorkDir $WorkspaceDir -TargetDir $InstallDir -SkipLaunch:$NoLaunch
+  Invoke-BuildAndDeploy -WorkDir $WorkspaceDir -TargetDir $InstallDir -SkipLaunch:$NoLaunch -NoAi:$SkipAiReview
 }
 
 if ($ExportPatch) {
@@ -289,12 +438,16 @@ if ($ExportPatch) {
   $patchOut = Join-Path $env:USERPROFILE 'Desktop\lol-advisor-my-changes.patch'
   Push-Location $WorkspaceDir
   try {
-    $diffLines = @(& git diff HEAD | ForEach-Object { "$_" })
+    $baseRef = 'HEAD'
+    & git rev-parse --verify origin/main 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) { $baseRef = 'origin/main' }
+
+    $diffLines = @(& git diff $baseRef -- . ':(exclude)package-lock.json' ':(exclude)data/patch_latest.json' | ForEach-Object { "$_" })
     $diffText = ($diffLines -join "`n")
     if ($diffText) { $diffText += "`n" }
     Write-Utf8NoBom -Path $patchOut -Text $diffText
     $untracked = @(& git ls-files --others --exclude-standard | ForEach-Object { "$_" } | Where-Object { $_.Trim().Length -gt 0 })
-    Write-Host "Exported patch -> $patchOut ($($diffLines.Count) lines)"
+    Write-Host "Exported patch (vs $baseRef) -> $patchOut ($($diffLines.Count) lines)"
     if ($untracked.Count -gt 0) {
       Write-Host "Note: untracked new files were not included in git diff: $($untracked -join ', ')"
     }
@@ -340,21 +493,41 @@ if ($PrintDevStatus) {
     } catch {}
   }
 
+  $lastReviewVerdict = ''
+  $lastReviewScore = $null
+  $lastReviewSummary = ''
+  $lastReviewAt = ''
+  $reviewReportPath = Join-Path $WorkspaceDir '.review-last.json'
+  if (Test-Path -LiteralPath $reviewReportPath) {
+    try {
+      $revObj = [System.IO.File]::ReadAllText($reviewReportPath, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF) | ConvertFrom-Json
+      if ($revObj.verdict) { $lastReviewVerdict = [string]$revObj.verdict }
+      if ($null -ne $revObj.score) { $lastReviewScore = [int]$revObj.score }
+      if ($revObj.summaryZh) { $lastReviewSummary = [string]$revObj.summaryZh }
+      if ($revObj.reviewedAt) { $lastReviewAt = [string]$revObj.reviewedAt }
+    } catch {}
+  }
+
   $statusObj = [ordered]@{
-    workspaceDir     = [string]$WorkspaceDir
-    workspaceExists  = [bool]$wsExists
-    isGitRepo        = [bool]$isGitRepo
-    hasGit           = [bool]$hasGit
-    hasNode          = [bool]$hasNode
-    gitVersion       = [string]$gitVer
-    nodeVersion      = [string]$nodeVer
-    branch           = [string]$branch
-    headSha          = [string]$headSha
-    dirtyFiles       = [string[]]$dirtyFiles
-    installDir       = [string]$InstallDir
-    installedVersion = [string](Get-InstalledVersion)
-    playbookPath     = [string]$PlaybookPath
-    playbookChars    = [int]$pbChars
+    workspaceDir      = [string]$WorkspaceDir
+    workspaceExists   = [bool]$wsExists
+    isGitRepo         = [bool]$isGitRepo
+    hasGit            = [bool]$hasGit
+    hasNode           = [bool]$hasNode
+    gitVersion        = [string]$gitVer
+    nodeVersion       = [string]$nodeVer
+    branch            = [string]$branch
+    headSha           = [string]$headSha
+    dirtyFiles        = [string[]]$dirtyFiles
+    changedFileCount  = [int]$dirtyFiles.Count
+    installDir        = [string]$InstallDir
+    installedVersion  = [string](Get-InstalledVersion)
+    playbookPath      = [string]$PlaybookPath
+    playbookChars     = [int]$pbChars
+    lastReviewVerdict = [string]$lastReviewVerdict
+    lastReviewScore   = $lastReviewScore
+    lastReviewSummary = [string]$lastReviewSummary
+    lastReviewAt      = [string]$lastReviewAt
   }
   Write-Output ($statusObj | ConvertTo-Json -Depth 5)
 }

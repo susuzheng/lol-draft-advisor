@@ -30,7 +30,7 @@
 ### 0. 三车道 Agent 工作流（零基础也能教 AI / 改代码）
 - **改设置（Lane 1）**：对 Codex / Claude Code / Antigravity 说一句话，`scripts/agent-setup.ps1` 直接热更新 `settings.json`（~200ms 生效）。
 - **教东西（Lane 2，无需改代码）**：直接告诉 AI 你的个人游戏理解、英雄偏好或出装忌讳，自动写入 `%APPDATA%\lol-bot-advisor\user_playbook.md`（~200ms 热重载，注入选人精排与局内/复盘 Prompt，跨版本更新不丢失）。
-- **改代码（Lane 3）**：想改界面、规则权重或加新功能？`scripts/agent-dev.ps1` 自动装好 Git/Node、拉代码、改完跑全量测试 + TypeScript 校验后一键部署到本机软件，不满意可随时一键撤回恢复官方原版，还能把改动导出成桌面 `.patch` 发回给作者。
+- **改代码（Lane 3，双层自动 Code Review 把关）**：想改界面、规则权重或加新功能？`scripts/agent-dev.ps1` 自动装好 Git/Node、拉代码，每次部署前强制通过 **静态安全防改乱闸门 + TypeScript + 全量测试 + 独立 AI 自动审查**，自动存本机存档点，支持 `-RollbackLast`（只撤回上一次）与 `-Rollback`（一键恢复官方原版），还能导出桌面 `.patch` 提 PR。
 
 ### 1. 全模式自适应选人顾问
 - **峡谷征召（`sr-draft`）**：全五路（上/野/中/下/辅）自适应 BP 引擎，综合 OP.GG 胜率、Tier、对位康特、跨位置协同与召唤师技能。

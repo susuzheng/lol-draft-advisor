@@ -12,6 +12,9 @@
     "dev": "node scripts/dev.mjs",
     "start": "npm run build && node scripts/launch.mjs",
     "test": "vitest run",
+    "review:check": "node scripts/code-review-gate.mjs",
+    "review:ai": "node scripts/auto-review.mjs",
+    "review": "node scripts/code-review-gate.mjs && node scripts/auto-review.mjs",
     "pack:dir": "npm run build && electron-builder --win dir",
     "dist": "npm run build && electron-builder --win"
   },

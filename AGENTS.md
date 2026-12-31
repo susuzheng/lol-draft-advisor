@@ -82,35 +82,47 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $s -ClearPlaybook true -Prin
 
 ---
 
-## 3. Lane 3 — Modify Code, Rebuild & Deploy Locally (`scripts/agent-dev.ps1`)
+## 3. Lane 3 — Modify Code, Mandatory Auto-Review & Deploy (`scripts/agent-dev.ps1`)
 
-Use this ONLY when the user wants actual code/UI/logic changes. Everything is gated so broken code cannot overwrite the user's working app.
+Use this ONLY when the user wants actual code/UI/logic changes. Everything is protected by a **2-tier automated code review gate** so broken, bloated, or misplaced changes cannot overwrite the user's working app.
+
+### Mandatory 2-Tier Auto Code Review Policy (不可跳过)
+1. **Keep edits small & single-purpose**: aim for `<= 5` code files and `<= 300` added lines per change.
+2. **NEVER hardcode personal preferences into `src/`**: things like “I hate Blitzcrank” or “don't contest Baron when behind” MUST go into Lane 2 (`user_playbook.md`), NOT source code. The AI reviewer will automatically `BLOCK` hardcoded personal preferences (`shouldUsePlaybookInstead: true`).
+3. **`-BuildAndDeploy` runs 5 mandatory stages automatically**:
+   1. `npm run review:check -- --base HEAD --full` (deterministic Vanguard / preload sandbox / secrets / deps / governance / blast-radius gate)
+   2. `npx tsc --noEmit` (TypeScript check)
+   3. `npm test` (Vitest unit tests)
+   4. `npm run review:ai -- --base HEAD` (independent read-only AI code reviewer)
+   5. `npm run pack:dir` → stop app → deploy preserving `app.ico` (never touching `%APPDATA%\lol-bot-advisor\*`) → save local checkpoint commit on branch `my-custom` → relaunch `--background`.
+4. **If review returns `BLOCK` or `CHANGES_REQUESTED`**: fix the exact items in `fixHintZh` (at most **2** auto-fix rounds). If still blocked after 2 rounds, STOP and explain the issue plainly in Chinese.
+5. **STRICTLY FORBIDDEN** to pass `-SkipAiReview`, or to edit `scripts/code-review-gate.mjs`, `scripts/auto-review.mjs`, or `.github/workflows/*` to bypass a failed review.
 
 ```powershell
-# 1. One-time workspace init (auto-installs Git & Node LTS via winget if missing, clones repo, npm install)
+# 1. One-time workspace init (auto-installs Git & Node LTS via winget if missing, clones repo, npm install, sets local git identity)
 $d = "$env:TEMP\lol-advisor-dev.ps1"; irm "https://raw.githubusercontent.com/susuzheng/lol-draft-advisor/main/scripts/agent-dev.ps1" -OutFile $d; powershell -NoProfile -ExecutionPolicy Bypass -File $d -InitWorkspace -PrintDevStatus
 
-# 2. Check workspace / git / node / installed version status (JSON stdout)
+# 2. Check workspace / git / node / installed version / last review result (JSON stdout)
 powershell -NoProfile -ExecutionPolicy Bypass -File $d -PrintDevStatus
 
-# 3. Make edits inside $env:USERPROFILE\LoLDraftAdvisor-src, then gate + build + deploy to local app
+# 3. Run all review gates only (without rebuilding or deploying)
+powershell -NoProfile -ExecutionPolicy Bypass -File $d -ReviewOnly
+
+# 4. Make edits inside $env:USERPROFILE\LoLDraftAdvisor-src, then run 5-stage gate + build + deploy + checkpoint
 powershell -NoProfile -ExecutionPolicy Bypass -File $d -BuildAndDeploy
 
-# 4. Sync upstream updates safely (never overwrites uncommitted local changes)
+# 5. Sync upstream updates safely (never overwrites uncommitted local changes)
 powershell -NoProfile -ExecutionPolicy Bypass -File $d -SyncUpstream
 
-# 5. Export user's custom changes as a patch file on Desktop (for sharing back with the author)
+# 6. Export ALL local custom changes (vs origin/main) as a patch file on Desktop
 powershell -NoProfile -ExecutionPolicy Bypass -File $d -ExportPatch
 
-# 6. Roll back everything to official origin/main and redeploy
+# 7. Undo JUST the last edit / last local checkpoint commit
+powershell -NoProfile -ExecutionPolicy Bypass -File $d -RollbackLast
+
+# 8. Roll back EVERYTHING to official origin/main and redeploy
 powershell -NoProfile -ExecutionPolicy Bypass -File $d -Rollback
 ```
-
-`-BuildAndDeploy` automatically runs:
-1. `npm test` (Vitest unit tests) — aborts if any test fails
-2. `npx tsc --noEmit` (type check) — aborts if any type error exists
-3. `npm run pack:dir` (builds unpacked Electron app)
-4. Stops running `LoL Draft Advisor.exe`, mirrors to `%LOCALAPPDATA%\Programs\LoLDraftAdvisor\` preserving `app.ico` (**never touches `%APPDATA%\lol-bot-advisor\*`**), and relaunches `--background`.
 
 ---
 
@@ -130,6 +142,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $d -Rollback
 | `src/shared/types.ts` | Shared settings, draft, quant, and LLM types + defaults |
 | `src/shared/coachTypes.ts` | Shared coach types, IPC channel names, hotkey presets |
 | `src/renderer/App.tsx` | Main UI shell (Standby, Draft, Live Coach, Debrief, Settings, Onboarding) |
+| `scripts/code-review-gate.mjs` | Tier 1 deterministic safety, sandbox, secrets, deps, governance & anti-bloat gate |
+| `scripts/auto-review.mjs` | Tier 2 independent read-only AI code reviewer (flags hardcoded preferences & bugs) |
 
 ---
 
